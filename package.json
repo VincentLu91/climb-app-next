@@ -15,7 +15,6 @@
     "@remotion/web-renderer": "4.0.550",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
-    "@vercel/functions": "^3.12.2",
     "@vercel/sandbox": "^3.9.1",
     "next": "16.5.1",
     "npm-check-updates": "^23.1.1",
@@ -27,8 +26,13 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "eslint": "^10",
+    "eslint": "^9.39.5",
     "eslint-config-next": "16.5.1",
     "tailwindcss": "^4"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "4.6.6"
+    }
   }
 }
