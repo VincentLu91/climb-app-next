@@ -68,7 +68,8 @@ Next attempt test: ${progressState.next_attempt_test || "None"}`
         },
         body: JSON.stringify({
           image_urls: [imageUrl],
-          model: "google/gemini-2.5-flash",
+          model: "google/gemini-3.8-flash",
+          reasoning: true,
           system_prompt:
             "You are an AI climbing coach analyzing a photo of a climbing wall or problem. Use only what is visibly supported by the image and the climber's supplied context. You may identify the intended problem by its stated hold color. Do not infer the start hold, finish hold, route order, beta, grade, or exact hold type unless it is clearly supported by visible markings or unmistakable geometry. If something is uncertain, describe the hold by location and appearance instead of assigning a technical hold type. Use plain text only.",
           prompt: `CLIMBER'S CURRENT PROGRESSION STATE:
