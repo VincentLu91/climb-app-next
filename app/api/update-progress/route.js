@@ -1,5 +1,6 @@
 import { createRequestClient, getRequestUser } from "@/lib/supabase/request";
-import { spendCredits } from "@/lib/subscription/entitlement";
+import { hasAvailableCredits } from "@/lib/subscription/entitlement";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
 
 export async function POST(request) {
   const { analysisText } = await request.json();
@@ -44,13 +45,7 @@ export async function POST(request) {
       ].join("\n")
     : "No existing progress state.";
 
-  const creditsSpent = await spendCredits({
-    userId: user.id,
-    amount: 1,
-    reason: "progress_update",
-  });
-
-  if (!creditsSpent) {
+  if (!(await hasAvailableCredits(supabase, user.id))) {
     return Response.json(
       {
         error: "Not enough credits.",
@@ -117,13 +112,13 @@ ${analysisText}`,
 
   const updatedState = {
     activeLimiter:
-      progressText.match(/ACTIVE_LIMITER:\s*(.*)/)?.[1]?.trim() ?? "",
+      progressText.match(/^ACTIVE_LIMITER:[ \t]*(.*)$/m)?.[1]?.trim() ?? "",
     progressNote:
-      progressText.match(/PROGRESS_NOTE:\s*(.*)/)?.[1]?.trim() ?? "",
+      progressText.match(/^PROGRESS_NOTE:[ \t]*(.*)$/m)?.[1]?.trim() ?? "",
     currentExperiment:
-      progressText.match(/CURRENT_EXPERIMENT:\s*(.*)/)?.[1]?.trim() ?? "",
+      progressText.match(/^CURRENT_EXPERIMENT:[ \t]*(.*)$/m)?.[1]?.trim() ?? "",
     nextAttemptTest:
-      progressText.match(/NEXT_ATTEMPT_TEST:\s*(.*)/)?.[1]?.trim() ?? "",
+      progressText.match(/^NEXT_ATTEMPT_TEST:[ \t]*(.*)$/m)?.[1]?.trim() ?? "",
   };
 
   const hasMissingField = Object.values(updatedState).some((value) => !value);
@@ -140,21 +135,17 @@ ${analysisText}`,
     );
   }
 
-  const { error: saveProgressError } = await supabase
-    .from("climber_progress_state")
-    .upsert(
-      {
-        user_id: user.id,
-        active_limiter: updatedState.activeLimiter,
-        progress_note: updatedState.progressNote,
-        current_experiment: updatedState.currentExperiment,
-        next_attempt_test: updatedState.nextAttemptTest,
-        updated_at: new Date().toISOString(),
-      },
-      {
-        onConflict: "user_id",
-      },
-    );
+  // Save the state and deduct its credit in the same database transaction.
+  const { data: saved, error: saveProgressError } = await getSupabaseAdmin().rpc(
+    "save_climber_progress_with_credit",
+    {
+      p_user_id: user.id,
+      p_active_limiter: updatedState.activeLimiter,
+      p_progress_note: updatedState.progressNote,
+      p_current_experiment: updatedState.currentExperiment,
+      p_next_attempt_test: updatedState.nextAttemptTest,
+    },
+  );
 
   if (saveProgressError) {
     console.error("Failed to save climber progress:", saveProgressError);
@@ -162,6 +153,13 @@ ${analysisText}`,
     return Response.json(
       { error: "Failed to save climber progress" },
       { status: 500 },
+    );
+  }
+
+  if (saved !== true) {
+    return Response.json(
+      { error: "Not enough credits.", code: "INSUFFICIENT_CREDITS" },
+      { status: 402 },
     );
   }
 
