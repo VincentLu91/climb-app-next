@@ -1,7 +1,27 @@
 import { createRequestClient, getRequestUser } from "@/lib/supabase/request";
-import { spendCredits } from "@/lib/subscription/entitlement";
+import { hasAvailableCredits } from "@/lib/subscription/entitlement";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+
+async function closePendingJob(jobId) {
+  const { error } = await getSupabaseAdmin()
+    .from("video_analysis_requests")
+    .update({ closed_at: new Date().toISOString() })
+    .eq("id", jobId)
+    .is("closed_at", null);
+
+  if (error) console.error("Failed to close video analysis request:", error);
+}
+
+function insufficientCredits() {
+  return Response.json(
+    { error: "Not enough credits.", code: "INSUFFICIENT_CREDITS" },
+    { status: 402 },
+  );
+}
 
 export async function POST(request) {
+  let jobId = null;
+  let submitted = false;
   try {
     const {
       videoUrl,
@@ -154,21 +174,36 @@ Respond in exactly this format:
 Main issue: <one concise sentence>
 Next attempt: <one concise actionable sentence>`;
 
-    const creditsSpent = await spendCredits({
-      userId: user.id,
-      amount: 1,
-      reason: "video_analysis",
-    });
+    if (!(await hasAvailableCredits(supabase, user.id))) {
+      return insufficientCredits();
+    }
 
-    if (!creditsSpent) {
+    // Allow only one active queued job per account. Release abandoned jobs
+    // after five minutes so a lost connection cannot block future attempts.
+    const admin = getSupabaseAdmin();
+    const { error: expireError } = await admin
+      .from("video_analysis_requests")
+      .update({ closed_at: new Date().toISOString() })
+      .eq("user_id", user.id)
+      .is("closed_at", null)
+      .lt("created_at", new Date(Date.now() - 5 * 60 * 1000).toISOString());
+
+    if (expireError) throw expireError;
+
+    const { data: job, error: jobError } = await admin
+      .from("video_analysis_requests")
+      .insert({ user_id: user.id })
+      .select("id")
+      .single();
+
+    if (jobError?.code === "23505") {
       return Response.json(
-        {
-          error: "Not enough credits.",
-          code: "INSUFFICIENT_CREDITS",
-        },
-        { status: 402 },
+        { error: "A video analysis is already processing. Please try again shortly." },
+        { status: 409 },
       );
     }
+    if (jobError) throw jobError;
+    jobId = job.id;
 
     const falResponse = await fetch(
       "https://queue.fal.run/fal-ai/video-understanding",
@@ -204,6 +239,23 @@ ${wallContext}${analysisPrompt}`,
       );
     }
 
+    if (typeof falData?.request_id !== "string" || !falData.request_id.trim()) {
+      return Response.json(
+        { error: "AI analysis did not return a request ID." },
+        { status: 502 },
+      );
+    }
+
+    const { error: linkError } = await admin
+      .from("video_analysis_requests")
+      .update({ request_id: falData.request_id })
+      .eq("id", jobId)
+      .is("closed_at", null)
+      .select("id")
+      .single();
+
+    if (linkError) throw linkError;
+    submitted = true;
     return Response.json(falData);
   } catch (error) {
     console.error("Analyze route error:", error);
@@ -212,6 +264,14 @@ ${wallContext}${analysisPrompt}`,
       { error: "Failed to submit analysis." },
       { status: 500 },
     );
+  } finally {
+    if (jobId && !submitted) {
+      try {
+        await closePendingJob(jobId);
+      } catch (error) {
+        console.error("Failed to release video analysis request:", error);
+      }
+    }
   }
 }
 
@@ -224,8 +284,38 @@ export async function GET(request) {
       return Response.json({ error: "Missing requestId." }, { status: 400 });
     }
 
+    const { supabase, accessToken } = await createRequestClient(request);
+    const {
+      data: { user },
+      error: userError,
+    } = await getRequestUser(supabase, accessToken);
+
+    if (userError || !user) {
+      return Response.json({ error: "Unauthorized." }, { status: 401 });
+    }
+
+    const admin = getSupabaseAdmin();
+    const { data: job, error: jobError } = await admin
+      .from("video_analysis_requests")
+      .select("id, closed_at, charged_at")
+      .eq("user_id", user.id)
+      .eq("request_id", requestId)
+      .maybeSingle();
+
+    if (jobError) throw jobError;
+    if (!job) {
+      return Response.json({ error: "Analysis request not found." }, { status: 404 });
+    }
+    if (job.closed_at && !job.charged_at) {
+      return Response.json(
+        { error: "This analysis request has ended. Please start a new attempt." },
+        { status: 409 },
+      );
+    }
+
+    const encodedId = encodeURIComponent(requestId);
     const statusResponse = await fetch(
-      `https://queue.fal.run/fal-ai/video-understanding/requests/${requestId}/status`,
+      `https://queue.fal.run/fal-ai/video-understanding/requests/${encodedId}/status`,
       {
         headers: {
           Authorization: `Key ${process.env.FAL_KEY}`,
@@ -236,15 +326,26 @@ export async function GET(request) {
     const statusData = await statusResponse.json();
 
     if (!statusResponse.ok) {
+      if ([400, 404, 410, 422].includes(statusResponse.status)) {
+        await closePendingJob(job.id);
+      }
       return Response.json(
         { error: "Failed to check fal.ai status.", details: statusData },
         { status: statusResponse.status },
       );
     }
 
+    if (statusData.status === "FAILED" || statusData.status === "CANCELLED") {
+      await closePendingJob(job.id);
+      return Response.json(
+        { error: "Video analysis failed." },
+        { status: 502 },
+      );
+    }
+
     if (statusData.status === "COMPLETED") {
       const resultResponse = await fetch(
-        `https://queue.fal.run/fal-ai/video-understanding/requests/${requestId}`,
+        `https://queue.fal.run/fal-ai/video-understanding/requests/${encodedId}`,
         {
           headers: {
             Authorization: `Key ${process.env.FAL_KEY}`,
@@ -255,9 +356,38 @@ export async function GET(request) {
       const resultData = await resultResponse.json();
 
       if (!resultResponse.ok) {
+        if ([400, 404, 410, 422].includes(resultResponse.status)) {
+          await closePendingJob(job.id);
+        }
         return Response.json(
           { error: "Failed to fetch fal.ai result.", details: resultData },
           { status: resultResponse.status },
+        );
+      }
+
+      if (
+        typeof resultData?.output !== "string" ||
+        !resultData.output.trim() ||
+        resultData.error
+      ) {
+        await closePendingJob(job.id);
+        return Response.json(
+          { error: "Video analysis returned no valid coaching feedback." },
+          { status: 502 },
+        );
+      }
+
+      const { data: outcome, error: chargeError } = await admin.rpc(
+        "charge_video_analysis_once",
+        { p_request_id: requestId, p_user_id: user.id },
+      );
+
+      if (chargeError) throw chargeError;
+      if (outcome === "insufficient") return insufficientCredits();
+      if (outcome !== "charged") {
+        return Response.json(
+          { error: "Analysis request has ended." },
+          { status: 409 },
         );
       }
 
