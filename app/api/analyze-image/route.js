@@ -1,5 +1,5 @@
 import { createRequestClient, getRequestUser } from "@/lib/supabase/request";
-import { spendCredits } from "@/lib/subscription/entitlement";
+import { hasAvailableCredits, spendCredits } from "@/lib/subscription/entitlement";
 
 export async function POST(request) {
   try {
@@ -42,13 +42,9 @@ Current experiment: ${progressState.current_experiment || "None"}
 Next attempt test: ${progressState.next_attempt_test || "None"}`
       : "No current progression state is available.";
 
-    const creditsSpent = await spendCredits({
-      userId: user.id,
-      amount: 1,
-      reason: "image_analysis",
-    });
-
-    if (!creditsSpent) {
+    // Check eligibility before calling the provider. A failed or empty answer
+    // must not consume a photo-analysis credit.
+    if (!(await hasAvailableCredits(supabase, user.id))) {
       return Response.json(
         {
           error: "Not enough credits.",
@@ -111,6 +107,29 @@ Keep the response concise and useful for deciding what to work on.`,
           details: falData,
         },
         { status: falResponse.status },
+      );
+    }
+
+    if (typeof falData?.output !== "string" || !falData.output.trim()) {
+      console.error("fal.ai image analysis returned an empty or invalid output.");
+      return Response.json(
+        { error: "Image analysis returned no coaching feedback." },
+        { status: 502 },
+      );
+    }
+
+    // The existing RPC is atomic; never release a result if another
+    // concurrent operation has spent the remaining credit.
+    const creditsSpent = await spendCredits({
+      userId: user.id,
+      amount: 1,
+      reason: "image_analysis",
+    });
+
+    if (!creditsSpent) {
+      return Response.json(
+        { error: "Not enough credits.", code: "INSUFFICIENT_CREDITS" },
+        { status: 402 },
       );
     }
 
