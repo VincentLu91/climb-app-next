@@ -9,19 +9,19 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.550",
-    "@remotion/media": "4.0.550",
-    "@remotion/vercel": "^4.0.550",
-    "@remotion/web-renderer": "4.0.550",
+    "@remotion/cli": "4.0.551",
+    "@remotion/media": "4.0.551",
+    "@remotion/vercel": "^4.0.551",
+    "@remotion/web-renderer": "4.0.551",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.121.0",
     "@vercel/sandbox": "^3.9.1",
     "next": "16.5.3",
     "npm-check-updates": "^23.1.1",
-    "posthog-js": "^1.467.3",
+    "posthog-js": "^1.467.12",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "remotion": "4.0.550",
+    "remotion": "4.0.551",
     "stripe": "^22.6.2"
   },
   "devDependencies": {
