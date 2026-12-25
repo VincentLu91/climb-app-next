@@ -55,6 +55,7 @@ export default function ChatPanel({
   initialMessages = [],
   initialProgressState = null,
   sessionEndedAt = null,
+  initialHasSummary = false,
 }) {
   const router = useRouter();
   const [sessionFinished, setSessionFinished] = useState(
@@ -66,6 +67,9 @@ export default function ChatPanel({
   const [inputValue, setInputValue] = useState("");
   const [progressState, setProgressState] = useState(initialProgressState);
   const [finishing, setFinishing] = useState(false);
+  const [hasSummary, setHasSummary] = useState(initialHasSummary);
+  const [uploading, setUploading] = useState(false);
+  const closingRef = useRef(false);
   const [savingFeedbackMessageId, setSavingFeedbackMessageId] = useState(null);
   const endRef = useRef(null);
   const uploadFormRef = useRef(null);
@@ -211,8 +215,38 @@ export default function ChatPanel({
     setSavingFeedbackMessageId(null);
   }
 
+  async function closeProject(outcome) {
+    if (closingRef.current || typing || uploading || sessionFinished) return;
+    if (inputValue.trim() || uploadFormRef.current?.hasFile) {
+      alert("Send or remove your draft before closing this project.");
+      return;
+    }
+    if (!window.confirm(`${outcome === "sent" ? "Mark this project as sent?" : "Archive this project?"} All attempts are kept. Closing uses no credits.`)) return;
+    closingRef.current = true;
+    setFinishing(true);
+    try {
+      const { data, error } = await createClient()
+        .from("coaching_sessions")
+        .update({ ended_at: new Date().toISOString(), project_outcome: outcome })
+        .eq("id", coachingSessionId)
+        .eq("user_id", userId)
+        .is("ended_at", null)
+        .select("id")
+        .maybeSingle();
+      if (error || !data) throw new Error(error?.message || "Project already closed. Refresh the page.");
+      setSessionFinished(true);
+      router.refresh();
+    } catch (error) {
+      alert(error?.message || "Could not close project.");
+    } finally {
+      closingRef.current = false;
+      setFinishing(false);
+    }
+  }
+
   async function finishProblem() {
-    if (finishing) return;
+    if (closingRef.current || finishing || !sessionFinished || hasSummary) return;
+    closingRef.current = true;
     setFinishing(true);
     try {
       const response = await fetch("/api/finish-session", {
@@ -234,21 +268,22 @@ export default function ChatPanel({
           router.push("/pricing?source=finish_session");
           return;
         }
-        alert("Failed to finish this problem.");
+        alert("Failed to generate project summary.");
         return;
       }
-      setSessionFinished(true);
-      router.push("/upload");
+      setHasSummary(true);
+      window.dispatchEvent(new Event("credit-balance-refresh"));
       router.refresh();
     } catch {
-      alert("Failed to finish this problem.");
+      alert("Failed to generate project summary.");
     } finally {
+      closingRef.current = false;
       setFinishing(false);
     }
   }
 
   async function send() {
-    if (typing) return;
+    if (typing || uploading || finishing || closingRef.current || sessionFinished) return;
     if (uploadFormRef.current?.hasFile) {
       await uploadFormRef.current.submitAttachment();
       return;
@@ -353,6 +388,8 @@ export default function ChatPanel({
                     className="attempt-media"
                     src={attempt.media.signedUrl}
                     controls
+                    preload="none"
+                    playsInline
                   />
                 ) : (
                   <img
@@ -489,6 +526,7 @@ export default function ChatPanel({
                   composerMode
                   messageText={inputValue}
                   onAttachmentSent={() => setInputValue("")}
+                  onBusyChange={setUploading}
                 />
                 <span>Photo · 1 credit · Video · 2 credits</span>
               </div>
@@ -496,6 +534,7 @@ export default function ChatPanel({
               <div className="composer-message-row">
                 <input
                   value={inputValue}
+                  disabled={finishing || uploading || typing}
                   onChange={(event) => setInputValue(event.target.value)}
                   onKeyDown={(event) => {
                     if (
@@ -508,22 +547,22 @@ export default function ChatPanel({
                   placeholder="Ask your coach..."
                   aria-label="Ask your coach"
                 />
-                <button type="button" onClick={send} aria-label="Send message">
+                <button type="button" onClick={send} disabled={typing || uploading || finishing} aria-label="Send message">
                   Send
                 </button>
               </div>
             </div>
-            <button
-              className="finish-button"
-              type="button"
-              onClick={finishProblem}
-              disabled={finishing}
-            >
-              {finishing ? "Finishing..." : "Finish problem · 1 credit"}
-              <span>→</span>
-            </button>
+            <div className="project-actions">
+              <button className="finish-button" type="button" onClick={() => closeProject("sent")} disabled={finishing || typing || uploading}>Mark sent</button>
+              <button className="finish-button" type="button" onClick={() => closeProject("archived")} disabled={finishing || typing || uploading}>Archive</button>
+            </div>
           </>
         )}
+        {sessionFinished && !hasSummary && messages.length > 0 ? (
+          <button className="finish-button" type="button" onClick={finishProblem} disabled={finishing}>
+            {finishing ? "Generating..." : "Generate AI project summary · 1 credit"}
+          </button>
+        ) : null}
       </aside>
     </section>
   );

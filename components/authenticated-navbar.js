@@ -6,7 +6,7 @@ import LogoutButton from "@/app/logout-button";
 
 const navigationItems = [
   ["Home", "/"],
-  ["New problem", "/upload"],
+  ["Projects", "/upload"],
   ["Pricing", "/pricing"],
   ["Profile", "/profile"],
 ];

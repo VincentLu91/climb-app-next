@@ -54,7 +54,7 @@ export default function DeleteSessionButton({ sessionId }) {
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         setError(
-          data.error || "Failed to delete this session. Please try again.",
+          data.error || "Failed to delete this project. Please try again.",
         );
         isDeletingRef.current = false;
         setIsDeleting(false);
@@ -66,7 +66,7 @@ export default function DeleteSessionButton({ sessionId }) {
       router.refresh();
     } catch (err) {
       console.error("Failed to delete coaching session:", err);
-      setError("Failed to delete this session. Please try again.");
+      setError("Failed to delete this project. Please try again.");
       isDeletingRef.current = false;
       setIsDeleting(false);
     }
@@ -88,7 +88,7 @@ export default function DeleteSessionButton({ sessionId }) {
         onClick={openModal}
         disabled={isDeleting}
       >
-        Delete session
+        Delete project
       </button>
       {isModalOpen ? (
         <div
@@ -103,9 +103,9 @@ export default function DeleteSessionButton({ sessionId }) {
             aria-describedby="delete-session-body"
             onClick={handleModalClick}
           >
-            <h2 id="delete-session-heading">Delete this session?</h2>
+            <h2 id="delete-session-heading">Delete this project?</h2>
             <p id="delete-session-body">
-              This permanently deletes this session, its coaching conversation,
+              This permanently deletes this project, its coaching conversation,
               analyses, and photos/videos. Your ongoing coaching progress will
               be kept.
             </p>

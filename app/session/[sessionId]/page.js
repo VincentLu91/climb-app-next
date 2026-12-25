@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import ChatPanel from "./chat-panel";
+import ProjectDetails from "./project-details";
+import { PROJECT_FIELDS, projectStatusLabel } from "@/lib/projects";
 import ShareClipButton from "./share-clip-button";
 import DeleteSessionButton from "./delete-session-button";
 import AuthenticatedNavbar from "@/components/authenticated-navbar";
@@ -16,7 +18,7 @@ export default async function CoachingSessionPage({ params }) {
 
   const { data: coachingSession } = await supabase
     .from("coaching_sessions")
-    .select("id, ended_at")
+    .select(PROJECT_FIELDS)
     .eq("id", sessionId)
     .eq("user_id", user.id)
     .maybeSingle();
@@ -104,13 +106,13 @@ export default async function CoachingSessionPage({ params }) {
       <main className="session-shell">
         <div className="session-intro">
           <div>
-            <p className="eyebrow">LIVE COACHING SESSION</p>
-            <h1>
-              Read the wall. <em>Adapt.</em>
-            </h1>
+            <p className="eyebrow">CLIMBING PROJECT</p>
+            <h1>{coachingSession.project_name || "Untitled project"}</h1>
             <p className="intro-copy">
-              Your coach is tracking the details between every attempt.
+              {projectStatusLabel(coachingSession)} · Started {new Date(coachingSession.started_at).toLocaleDateString()}
+              {coachingSession.gym_name ? ` · ${coachingSession.gym_name}` : ""}
             </p>
+            <ProjectDetails project={coachingSession} userId={user.id} />
           </div>
           <div className="session-actions">
             <ShareClipButton
@@ -120,12 +122,20 @@ export default async function CoachingSessionPage({ params }) {
             <DeleteSessionButton sessionId={sessionId} />
           </div>
         </div>
+        {coachingSession.session_summary ? (
+          <div className="project-summary">
+            <h2>Project summary</h2>
+            <p>{coachingSession.session_summary}</p>
+            {coachingSession.next_session_focus ? <p><strong>Next climbing focus:</strong> {coachingSession.next_session_focus}</p> : null}
+          </div>
+        ) : null}
         <ChatPanel
           coachingSessionId={sessionId}
           userId={user.id}
           initialMessages={initialMessages}
           initialProgressState={progressState}
           sessionEndedAt={coachingSession.ended_at}
+          initialHasSummary={Boolean(coachingSession.session_summary && coachingSession.next_session_focus)}
         />
       </main>
     </>
