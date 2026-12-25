@@ -70,7 +70,7 @@ export async function POST(request) {
 
 Update the state using the newest visual climbing analysis.
 
-The newest analysis is the strongest evidence. Do not keep an old limiter active if the new analysis indicates it has improved or a different limiter is now more important.
+Treat this state as a recent climber-wide coaching hypothesis, not a permanent diagnosis or a record of a specific route. The newest analysis is the strongest evidence only where it contains supported observations. Retain useful prior learning when the newest analysis is inconclusive; do not assert improvement or a recurring weakness without evidence. When a new limiter is supported, update it and preserve the relevant change or uncertainty in the progress note. Do not treat a route-specific cue as universally applicable. Use the newest analysis's concrete next-attempt cue, including what movement outcome would count as success. If no movement outcome can be judged, the next test should obtain the missing evidence instead of inventing a change.
 
 Return exactly four lines:
 
