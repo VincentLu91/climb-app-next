@@ -1,9 +1,17 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { useRouter } from "next/navigation";
 import posthog from "posthog-js";
 
+import ProjectFields from "@/components/project-fields";
+import { projectMetadata } from "@/lib/projects";
 import { createClient } from "@/lib/supabase/client";
 
 async function getFileHash(file) {
@@ -21,6 +29,7 @@ const UploadForm = forwardRef(function UploadForm(
     composerMode = false,
     messageText = "",
     onAttachmentSent,
+    onBusyChange,
   },
   ref,
 ) {
@@ -28,24 +37,18 @@ const UploadForm = forwardRef(function UploadForm(
   const router = useRouter();
 
   const [file, setFile] = useState(null);
-  const [analysisResult, setAnalysisResult] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [gymName, setGymName] = useState("");
+  const [routeNote, setRouteNote] = useState("");
+  const [startError, setStartError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const submittingRef = useRef(false);
 
   const [coachingSessionId, setCoachingSessionId] = useState(
     initialCoachingSessionId,
   );
   const [attemptNumber, setAttemptNumber] = useState(1);
-  const [awaitingAttemptChoice, setAwaitingAttemptChoice] = useState(false);
   const [sessionFileHashes, setSessionFileHashes] = useState([]);
-
-  function handleFileChange(event) {
-    const selectedFile = event.target.files?.[0] ?? null;
-
-    if (composerMode && awaitingAttemptChoice && selectedFile) {
-      setAwaitingAttemptChoice(false);
-    }
-
-    setFile(selectedFile);
-  }
 
   useEffect(() => {
     async function loadCoachingSessionState() {
@@ -66,34 +69,15 @@ const UploadForm = forwardRef(function UploadForm(
         return;
       }
 
-      const lastUpload = data?.at(-1);
+      const lastUpload = (data ?? [])
+        .filter((upload) => upload.attempt_number != null)
+        .at(-1);
       const lastAttempt = lastUpload?.attempt_number ?? 0;
 
       setAttemptNumber(lastAttempt + 1);
       setSessionFileHashes(
         data?.map((upload) => upload.file_hash).filter(Boolean) ?? [],
       );
-
-      if (lastUpload) {
-        const { data: latestAnalysis, error: latestAnalysisError } =
-          await supabase
-            .from("analyses")
-            .select("result")
-            .eq("upload_id", lastUpload.id)
-            .eq("status", "completed")
-            .maybeSingle();
-
-        if (latestAnalysisError) {
-          console.error(
-            "Failed to load latest coaching feedback:",
-            latestAnalysisError,
-          );
-          return;
-        }
-
-        setAnalysisResult(latestAnalysis?.result ?? "");
-        setAwaitingAttemptChoice(Boolean(latestAnalysis?.result));
-      }
     }
 
     loadCoachingSessionState();
@@ -101,16 +85,38 @@ const UploadForm = forwardRef(function UploadForm(
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (submittingRef.current || !file || (!composerMode && coachingSessionId))
+      return;
+    submittingRef.current = true;
+    setStartError("");
+    setUploading(true);
+    onBusyChange?.(true);
+    try {
+      await submitFile();
+    } catch (error) {
+      alert(error?.message || "Upload failed. Please try again.");
+    } finally {
+      submittingRef.current = false;
+      setUploading(false);
+      onBusyChange?.(false);
+    }
+  }
 
+  async function submitFile() {
     if (!file) {
       alert("Choose a file first.");
       return;
     }
 
+    const attachmentText = composerMode
+      ? messageText.trim()
+      : file.type.startsWith("image/")
+      ? routeNote.trim()
+      : "";
     const currentFileHash = await getFileHash(file);
 
     if (sessionFileHashes.includes(currentFileHash)) {
-      alert("You've already submitted this video for this problem.");
+      alert("You've already uploaded this photo or video to this project.");
       return;
     }
 
@@ -140,7 +146,9 @@ const UploadForm = forwardRef(function UploadForm(
 
       if (totalCredits < requiredCredits) {
         alert(
-          `${isVideo ? "Video coaching" : "Photo analysis"} requires ${requiredCredits} ${
+          `${
+            isVideo ? "Video coaching" : "Photo analysis"
+          } requires ${requiredCredits} ${
             requiredCredits === 1 ? "credit" : "credits"
           }. You have ${totalCredits} remaining.`,
         );
@@ -186,25 +194,52 @@ const UploadForm = forwardRef(function UploadForm(
         .from("coaching_sessions")
         .insert({
           user_id: user.id,
+          ...projectMetadata(projectName, gymName),
         })
         .select()
         .single();
 
       if (sessionError) {
         console.error("Failed to create coaching session:", sessionError);
-        alert("Failed to start coaching session.");
+        alert("Failed to start project.");
         return;
       }
 
       activeCoachingSessionId = sessionRow.id;
       setCoachingSessionId(sessionRow.id);
+    } else {
+      const { data: activeProject, error: projectError } = await supabase
+        .from("coaching_sessions")
+        .select("id, ended_at")
+        .eq("user_id", user.id)
+        .eq("id", activeCoachingSessionId)
+        .maybeSingle();
+      if (projectError || !activeProject || activeProject.ended_at) {
+        alert("This project is missing or closed. Return to your projects.");
+        return;
+      }
     }
+
+    const { data: lastVideo, error: lastVideoError } = await supabase
+      .from("uploads")
+      .select("attempt_number")
+      .eq("user_id", user.id)
+      .eq("coaching_session_id", activeCoachingSessionId)
+      .eq("media_type", "video")
+      .order("attempt_number", { ascending: false, nullsFirst: false })
+      .limit(1)
+      .maybeSingle();
+    if (lastVideoError) {
+      alert("Failed to load past attempts.");
+      return;
+    }
+    const currentAttemptNumber = (lastVideo?.attempt_number ?? 0) + 1;
 
     let previousUploadRow = null;
     let previousAnalysisText = null;
     let previousSessionFocus = null;
 
-    if (attemptNumber === 1) {
+    if (currentAttemptNumber === 1) {
       const { data: previousSession, error: previousSessionError } =
         await supabase
           .from("coaching_sessions")
@@ -226,12 +261,12 @@ const UploadForm = forwardRef(function UploadForm(
       previousSessionFocus = previousSession?.next_session_focus ?? null;
     }
 
-    if (attemptNumber > 1) {
+    if (currentAttemptNumber > 1) {
       const { data, error } = await supabase
         .from("uploads")
         .select("id, attempt_number")
         .eq("coaching_session_id", activeCoachingSessionId)
-        .lt("attempt_number", attemptNumber)
+        .lt("attempt_number", currentAttemptNumber)
         .order("attempt_number", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -289,7 +324,7 @@ const UploadForm = forwardRef(function UploadForm(
         media_path: filePath,
         media_type: mediaType,
         coaching_session_id: activeCoachingSessionId,
-        attempt_number: mediaType === "video" ? attemptNumber : null,
+        attempt_number: mediaType === "video" ? currentAttemptNumber : null,
         file_hash: currentFileHash,
       })
       .select()
@@ -308,9 +343,9 @@ const UploadForm = forwardRef(function UploadForm(
         coaching_session_id: activeCoachingSessionId,
         upload_id: uploadRow.id,
         message:
-          messageText.trim() ||
+          attachmentText ||
           (mediaType === "video"
-            ? `Attempt ${attemptNumber}`
+            ? `Attempt ${currentAttemptNumber}`
             : "Wall/problem photo"),
         sender: "User",
       });
@@ -353,15 +388,16 @@ const UploadForm = forwardRef(function UploadForm(
         new CustomEvent("climbing-user-attachment", {
           detail: {
             message:
-              messageText.trim() ||
+              attachmentText ||
               (mediaType === "video"
-                ? `Attempt ${attemptNumber}`
+                ? `Attempt ${currentAttemptNumber}`
                 : "Wall/problem photo"),
             uploadId: uploadRow.id,
             attachment: {
               media_path: filePath,
               media_type: mediaType,
-              attempt_number: mediaType === "video" ? attemptNumber : null,
+              attempt_number:
+                mediaType === "video" ? currentAttemptNumber : null,
               signedUrl: signedUrlData.signedUrl,
             },
           },
@@ -380,7 +416,8 @@ const UploadForm = forwardRef(function UploadForm(
         },
         body: JSON.stringify({
           videoUrl: signedUrlData.signedUrl,
-          attemptNumber,
+          sessionId: activeCoachingSessionId,
+          attemptNumber: currentAttemptNumber,
           previousAnalysisText,
           previousSessionFocus,
         }),
@@ -475,8 +512,8 @@ const UploadForm = forwardRef(function UploadForm(
 
       posthog.capture("attempt_analyzed", {
         session_id: activeCoachingSessionId,
-        attempt_number: attemptNumber,
-        is_retry: attemptNumber > 1,
+        attempt_number: currentAttemptNumber,
+        is_retry: currentAttemptNumber > 1,
       });
 
       const { data: savedCoachMessage, error: saveChatError } = await supabase
@@ -529,7 +566,7 @@ const UploadForm = forwardRef(function UploadForm(
           "progression_state_updated",
           {
             session_id: activeCoachingSessionId,
-            attempt_number: attemptNumber,
+            attempt_number: currentAttemptNumber,
             active_limiter: progressData.updatedState.activeLimiter,
           },
           {
@@ -549,7 +586,6 @@ const UploadForm = forwardRef(function UploadForm(
         );
       }
 
-      setAnalysisResult(analysisText);
       setSessionFileHashes((currentHashes) => [
         ...currentHashes,
         currentFileHash,
@@ -558,8 +594,6 @@ const UploadForm = forwardRef(function UploadForm(
       if (composerMode) {
         setAttemptNumber((currentAttempt) => currentAttempt + 1);
       }
-
-      setAwaitingAttemptChoice(true);
 
       console.log("Saved analysis result:", analysisText);
     }
@@ -576,7 +610,9 @@ const UploadForm = forwardRef(function UploadForm(
 
 USER CONTEXT:
 ${
-  messageText || "The climber did not specify which route or problem they mean."
+  attachmentText ||
+  (!composerMode ? projectName.trim() : "") ||
+  "The climber did not specify which route or problem they mean."
 }
 
 Treat the image as wall or problem context, not as a climbing attempt.
@@ -640,6 +676,7 @@ Give a concise response that helps the climber decide what to work on or what to
 
       if (saveImageAnalysisError) {
         console.error("Failed to save image analysis:", saveImageAnalysisError);
+        alert("Photo analysis completed, but saving the result failed.");
         return;
       }
 
@@ -647,7 +684,7 @@ Give a concise response that helps the climber decide what to work on or what to
         "wall_photo_used",
         {
           session_id: activeCoachingSessionId,
-          has_text_context: Boolean(messageText.trim()),
+          has_text_context: Boolean(attachmentText),
         },
         {
           send_instantly: true,
@@ -690,31 +727,85 @@ Give a concise response that helps the climber decide what to work on or what to
 
     window.dispatchEvent(new Event("credit-balance-refresh"));
 
-    alert("Upload and analysis record saved.");
-  }
-
-  function handleNextAttempt() {
-    if (!initialCoachingSessionId && coachingSessionId) {
-      router.push(`/session/${coachingSessionId}`);
-      return;
+    if (composerMode) {
+      alert("Upload and analysis record saved.");
+    } else {
+      router.push(`/session/${activeCoachingSessionId}`);
     }
-
-    setAttemptNumber((currentAttempt) => currentAttempt + 1);
-    setFile(null);
-    setAwaitingAttemptChoice(false);
   }
 
-  function handleNewProblem() {
-    setCoachingSessionId(null);
-    setAttemptNumber(1);
-    setFile(null);
-    setAnalysisResult("");
-    setSessionFileHashes([]);
-    setAwaitingAttemptChoice(false);
+  async function startWithoutMedia() {
+    if (submittingRef.current || file || coachingSessionId) return;
 
-    if (initialCoachingSessionId) {
-      router.push("/upload");
-      router.refresh();
+    submittingRef.current = true;
+    setStartError("");
+    setUploading(true);
+    try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+      if (userError || !user) {
+        throw new Error("Please sign in to create a project.");
+      }
+
+      const { data: progressState, error: progressStateError } = await supabase
+        .from("climber_progress_state")
+        .select("active_limiter, current_experiment, next_attempt_test")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (progressStateError) {
+        console.error(
+          "Failed to load climber progress state:",
+          progressStateError,
+        );
+      }
+
+      const { data: session, error: sessionError } = await supabase
+        .from("coaching_sessions")
+        .insert({ user_id: user.id, ...projectMetadata(projectName, gymName) })
+        .select("id")
+        .single();
+
+      if (sessionError) {
+        console.error("Failed to start coaching session:", sessionError);
+        throw new Error("Could not create project.");
+      }
+
+      setCoachingSessionId(session.id);
+      posthog.capture(
+        "coaching_session_started",
+        {
+          session_id: session.id,
+          has_existing_progress: Boolean(progressState?.active_limiter),
+        },
+        { transport: "sendBeacon", send_instantly: true },
+      );
+
+      const kickoffMessage = progressState?.active_limiter
+        ? "I've carried your current coaching focus forward. What are you working on for this project? You can tell me, send a photo of the wall or problem, or send your first attempt."
+        : "What are you working on for this project? You can tell me, send a photo of the wall or problem, or send your first attempt.";
+
+      const { error: messageError } = await supabase
+        .from("chat_history")
+        .insert({
+          user_id: user.id,
+          coaching_session_id: session.id,
+          sender: "ChatGPT",
+          message: kickoffMessage,
+        });
+
+      if (messageError) {
+        console.error("Failed to create session kickoff:", messageError);
+      }
+
+      router.push(`/session/${session.id}`);
+    } catch (error) {
+      setStartError(error?.message || "Could not start project.");
+    } finally {
+      submittingRef.current = false;
+      setUploading(false);
     }
   }
 
@@ -734,12 +825,16 @@ Give a concise response that helps the climber decide what to work on or what to
 
   return (
     <form onSubmit={handleSubmit}>
-      {(!awaitingAttemptChoice || composerMode) && (
+      {(composerMode || !coachingSessionId || uploading) && (
         <>
           <input
-            id={`climbing-media-${coachingSessionId ?? "new"}-${attemptNumber}`}
-            key={`${coachingSessionId}-${attemptNumber}`}
+            id={`climbing-media-${
+              initialCoachingSessionId ?? "new"
+            }-${attemptNumber}`}
+            key={`${initialCoachingSessionId}-${attemptNumber}`}
             type="file"
+            aria-label="Choose a wall photo or attempt video"
+            disabled={uploading}
             accept="image/*,video/*"
             onChange={(event) => setFile(event.target.files?.[0] ?? null)}
             style={composerMode ? { display: "none" } : undefined}
@@ -749,7 +844,7 @@ Give a concise response that helps the climber decide what to work on or what to
             <>
               <label
                 htmlFor={`climbing-media-${
-                  coachingSessionId ?? "new"
+                  initialCoachingSessionId ?? "new"
                 }-${attemptNumber}`}
               >
                 {file ? file.name : "Attach photo/video"}
@@ -757,39 +852,72 @@ Give a concise response that helps the climber decide what to work on or what to
               <br />
             </>
           ) : (
-            file && <p>Selected: {file.name}</p>
+            <>
+              {file?.type.startsWith("image/") ? (
+                <div className="project-fields">
+                  <label>
+                    Route colour or description (optional)
+                    <input
+                      value={routeNote}
+                      onChange={(event) => setRouteNote(event.target.value)}
+                      placeholder="e.g. Red holds, starting left of the volume"
+                      maxLength={300}
+                      disabled={uploading}
+                    />
+                  </label>
+                </div>
+              ) : null}
+              <ProjectFields
+                name={projectName}
+                gym={gymName}
+                onName={setProjectName}
+                onGym={setGymName}
+                disabled={uploading}
+              />
+              <button
+                type="submit"
+                className="project-start-primary"
+                disabled={uploading || !file}
+              >
+                {uploading && file ? "Analyzing…" : "Start project & analyze"}
+              </button>
+              {!file && (
+                <button
+                  type="button"
+                  className="project-start-secondary"
+                  disabled={uploading}
+                  onClick={startWithoutMedia}
+                >
+                  Start without media
+                </button>
+              )}
+            </>
           )}
-
-          {!composerMode && <button type="submit">Upload</button>}
         </>
       )}
 
-      {analysisResult && (
-        <div>
-          {!initialCoachingSessionId && (
-            <>
-              <h2>Climbing Feedback</h2>
-              <p>{analysisResult}</p>
-            </>
-          )}
-
-          {awaitingAttemptChoice && (
-            <div>
-              {!composerMode && (
-                <button type="button" onClick={handleNextAttempt}>
-                  Next attempt on this problem
-                </button>
-              )}
-
-              {!composerMode && (
-                <button type="button" onClick={handleNewProblem}>
-                  Start a different problem
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      {uploading ? (
+        <p role="status">
+          {file || composerMode
+            ? "Uploading and analyzing your media…"
+            : "Starting your project…"}
+        </p>
+      ) : null}
+      {startError ? <p role="alert">{startError}</p> : null}
+      {!composerMode && coachingSessionId && !uploading ? (
+        <>
+          <p>
+            Your project was created. Continue there to view any saved media or
+            feedback.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push(`/session/${coachingSessionId}`)}
+          >
+            Open project
+          </button>
+        </>
+      ) : null}
     </form>
   );
 });

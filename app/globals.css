@@ -672,7 +672,7 @@ input {
   justify-content: space-between;
   align-items: end;
   gap: 48px;
-  padding: 72px 0 58px;
+  padding: 36px 0 20px;
 }
 .upload-hero-copy {
   max-width: 760px;
@@ -687,11 +687,6 @@ input {
   color: var(--accent);
   font-style: normal;
 }
-.upload-hero-action {
-  min-width: 260px;
-  padding: 18px 0 2px;
-  border-top: 1px solid var(--line);
-}
 .action-index {
   display: block;
   color: var(--muted);
@@ -701,21 +696,6 @@ input {
   letter-spacing: 0.14em;
   margin-bottom: 16px;
 }
-.upload-hero-action button {
-  width: 100%;
-  border: 0;
-  background: var(--accent);
-  color: var(--accent-ink);
-  padding: 17px 18px;
-  font-weight: 700;
-  cursor: pointer;
-  font-size: 14px;
-}
-.upload-hero-action button:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-.upload-hero-action p,
 .panel-copy,
 .empty-copy {
   color: var(--muted);
@@ -789,6 +769,23 @@ input {
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+}
+.upload-primary-panel form > .project-start-primary {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+}
+.upload-primary-panel form > .project-start-secondary {
+  background: transparent;
+  color: var(--muted);
+  text-decoration: underline;
+  font-weight: 500;
+  margin-top: 6px;
+  padding: 10px 0;
+}
+.upload-primary-panel form > button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .upload-primary-panel form > p {
   color: var(--muted);
@@ -911,10 +908,7 @@ input {
   }
   .upload-hero {
     display: block;
-    padding: 42px 0 36px;
-  }
-  .upload-hero-action {
-    margin-top: 34px;
+    padding: 26px 0 16px;
   }
   .upload-grid {
     display: block;
@@ -2228,3 +2222,104 @@ input {
     padding: 10px;
   }
 }
+
+/* Project metadata and history. Existing chat and upload layouts stay intact. */
+.project-fields {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+}
+.project-fields label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-fields input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+}
+.project-fields input:focus-visible, .project-filters a:focus-visible,
+.project-secondary-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.project-actions .finish-button {
+  flex: 1;
+}
+.project-secondary-button {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--foreground);
+  cursor: pointer;
+  padding: 9px 12px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.project-edit-form {
+  max-width: 400px;
+}
+.project-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.project-filters a {
+  border: 1px solid var(--line);
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.project-filters a[aria-current="page"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.project-card-link {
+  display: block;
+  min-width: 0;
+}
+.session-intro h1 { overflow-wrap: anywhere; }
+.project-card h3 {
+  margin: 12px 0 6px;
+  overflow-wrap: anywhere;
+}
+.project-card .history-meta {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.project-cover,
+.project-cover-video video {
+  display: block;
+  width: 100%;
+  max-height: 170px;
+  object-fit: cover;
+  margin-top: 12px;
+  background: var(--background);
+}
+.project-cover-video {
+  margin-top: 12px;
+  color: var(--accent);
+  font-size: 13px;
+}
+.project-cover-video summary { cursor: pointer; }
+.project-cover-video video { object-fit: contain; }
+.project-summary {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin-bottom: 18px;
+  padding: 16px;
+}
+.project-summary h2 { margin: 0 0 8px; font-size: 16px; }
+.project-summary p { margin: 6px 0; font-size: 14px; color: var(--muted); }

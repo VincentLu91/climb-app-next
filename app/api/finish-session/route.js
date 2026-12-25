@@ -1,5 +1,6 @@
 import { createRequestClient, getRequestUser } from "@/lib/supabase/request";
-import { spendCredits } from "@/lib/subscription/entitlement";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { hasAvailableCredits } from "@/lib/subscription/entitlement";
 
 export async function POST(request) {
   const { sessionId } = await request.json();
@@ -16,7 +17,7 @@ export async function POST(request) {
 
   const { data: coachingSession } = await supabase
     .from("coaching_sessions")
-    .select("id")
+    .select("id, ended_at, session_summary, next_session_focus")
     .eq("id", sessionId)
     .eq("user_id", user.id)
     .maybeSingle();
@@ -26,6 +27,18 @@ export async function POST(request) {
       { error: "Coaching session not found" },
       { status: 404 },
     );
+  }
+
+  if (coachingSession.session_summary?.trim() && coachingSession.next_session_focus?.trim()) {
+    return Response.json({
+      sessionId,
+      sessionSummary: coachingSession.session_summary,
+      nextSessionFocus: coachingSession.next_session_focus,
+    });
+  }
+
+  if (!(await hasAvailableCredits(supabase, user.id))) {
+    return Response.json({ error: "Not enough credits.", code: "INSUFFICIENT_CREDITS" }, { status: 402 });
   }
 
   const { data: progressState, error: progressStateError } = await supabase
@@ -103,22 +116,6 @@ Next focus: ${session.next_session_focus || "None"}`,
     .map((item) => `${item.sender}: ${item.message}`)
     .join("\n");
 
-  const creditsSpent = await spendCredits({
-    userId: user.id,
-    amount: 1,
-    reason: "finish_session",
-  });
-
-  if (!creditsSpent) {
-    return Response.json(
-      {
-        error: "Not enough credits.",
-        code: "INSUFFICIENT_CREDITS",
-      },
-      { status: 402 },
-    );
-  }
-
   const cohereResponse = await fetch("https://api.cohere.com/v2/chat", {
     method: "POST",
     headers: {
@@ -189,23 +186,34 @@ ${recentSessionContext}`,
   const nextSessionFocus =
     summaryText.match(/NEXT_SESSION_FOCUS:\s*(.*)/)?.[1]?.trim() ?? "";
 
-  const { error: saveSessionError } = await supabase
-    .from("coaching_sessions")
-    .update({
-      session_summary: sessionSummary,
-      next_session_focus: nextSessionFocus,
-      ended_at: new Date().toISOString(),
-    })
-    .eq("id", sessionId)
-    .eq("user_id", user.id);
+  if (!sessionSummary || !nextSessionFocus) {
+    return Response.json({ error: "AI returned an incomplete summary." }, { status: 502 });
+  }
 
-  if (saveSessionError) {
-    console.error("Failed to save session learning:", saveSessionError);
+  const { data: outcome, error: saveSessionError } = await getSupabaseAdmin()
+    .rpc("save_project_summary_with_credit", {
+      p_user_id: user.id,
+      p_session_id: sessionId,
+      p_summary: sessionSummary,
+      p_next_focus: nextSessionFocus,
+    });
 
-    return Response.json(
-      { error: "Failed to save session learning" },
-      { status: 500 },
-    );
+  if (saveSessionError || !["saved", "already_saved", "insufficient", "not_found"].includes(outcome)) {
+    console.error("Failed to save project summary:", saveSessionError);
+    return Response.json({ error: "Failed to save project summary" }, { status: 500 });
+  }
+  if (outcome === "insufficient") {
+    return Response.json({ error: "Not enough credits.", code: "INSUFFICIENT_CREDITS" }, { status: 402 });
+  }
+  if (outcome === "not_found") {
+    return Response.json({ error: "Project not found." }, { status: 404 });
+  }
+  if (outcome === "already_saved") {
+    const { data: saved, error } = await supabase.from("coaching_sessions")
+      .select("session_summary, next_session_focus")
+      .eq("user_id", user.id).eq("id", sessionId).single();
+    if (error) return Response.json({ error: "Could not load saved summary." }, { status: 500 });
+    return Response.json({ sessionId, sessionSummary: saved.session_summary, nextSessionFocus: saved.next_session_focus });
   }
 
   return Response.json({
