@@ -64,7 +64,7 @@ export default async function Home() {
             </div>
             <div className="account-actions">
               <Link href="/upload" className="primary-button">
-                Start a session <span>↗</span>
+                My projects <span>↗</span>
               </Link>
             </div>
           </section>

@@ -1,15 +1,19 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { firstProjectMedia, projectStatusLabel } from "@/lib/projects";
 import { createClient } from "@/lib/supabase/server";
 
 import UploadForm from "./upload-form";
-import StartSessionButton from "./start-session-button";
 import CheckoutSuccessTracker from "./checkout-success-tracker";
 import AuthenticatedNavbar from "@/components/authenticated-navbar";
 
 export default async function UploadPage({ searchParams }) {
   const resolvedSearchParams = await searchParams;
+  const filters = [["all", "All"], ["active", "In progress"], ["sent", "Sent"], ["archived", "Archived"]];
+  const status = filters.some(([value]) => value === resolvedSearchParams?.status)
+    ? resolvedSearchParams.status : "all";
+  const historyHref = (page, filter = status) => `/upload?status=${filter}&page=${page}#history-title`;
   const parsedPage = Number.parseInt(resolvedSearchParams?.page, 10);
   const currentPage =
     Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
@@ -40,27 +44,40 @@ export default async function UploadPage({ searchParams }) {
     console.error("Failed to load climber progress:", progressStateError);
   }
 
-  const {
-    data: recentSessions,
-    error: recentSessionsError,
-    count: totalSessionCount,
-  } = await supabase
+  let projectQuery = supabase
     .from("coaching_sessions")
-    .select(
-      `
-    id,
-    started_at,
-    session_summary,
-    next_session_focus,
-    uploads (
-      id
-    )
-  `,
-      { count: "exact" },
-    )
-    .eq("user_id", user.id)
-    .order("started_at", { ascending: false })
-    .range(rangeStart, rangeEnd);
+    .select(`
+      id, started_at, ended_at, project_name, gym_name, project_outcome,
+      session_summary, next_session_focus,
+      uploads (id, media_path, media_type, created_at)
+    `, { count: "exact" })
+    .eq("user_id", user.id);
+  if (status === "active") projectQuery = projectQuery.is("ended_at", null);
+  if (status === "sent") projectQuery = projectQuery.eq("project_outcome", "sent");
+  if (status === "archived") projectQuery = projectQuery
+    .not("ended_at", "is", null)
+    .or("project_outcome.eq.archived,project_outcome.is.null");
+
+  const { data: recentSessions, error: recentSessionsError, count: totalSessionCount } =
+    await projectQuery
+      .order("ended_at", { ascending: false, nullsFirst: true })
+      .order("started_at", { ascending: false })
+      .order("id")
+      .range(rangeStart, rangeEnd);
+
+  const projectCards = (recentSessions ?? []).map((session) => ({
+    ...session,
+    cover: firstProjectMedia(session.uploads ?? []),
+  }));
+  const coverPaths = projectCards.map((session) => session.cover?.media_path).filter(Boolean);
+  const signedUrls = new Map();
+  if (coverPaths.length) {
+    const { data: signed, error } = await supabase.storage.from("climbing-media")
+      .createSignedUrls(coverPaths, 3600);
+    if (!error) {
+      for (const item of signed ?? []) if (item.signedUrl) signedUrls.set(item.path, item.signedUrl);
+    }
+  }
 
   if (recentSessionsError) {
     console.error("Failed to load recent sessions:", recentSessionsError);
@@ -70,7 +87,7 @@ export default async function UploadPage({ searchParams }) {
   const totalPages = Math.max(1, Math.ceil(sessionCount / sessionsPerPage));
 
   if (currentPage > totalPages) {
-    redirect(`/upload?page=${totalPages}`);
+    redirect(historyHref(totalPages));
   }
 
   const focusItems = [
@@ -88,36 +105,21 @@ export default async function UploadPage({ searchParams }) {
       <main className="upload-shell">
         <section className="upload-hero" aria-labelledby="upload-title">
           <div className="upload-hero-copy">
-            <p className="eyebrow">ADAPTIVE CLIMBING COACH</p>
-            <h1 id="upload-title">
-              Bring the wall.
-              <br />
-              <em>We&apos;ll find the next move.</em>
-            </h1>
+            <h1 id="upload-title">Start a project.</h1>
             <p className="intro-copy">
-              Start with a conversation or send your first attempt. Your coach
-              will follow the details and adapt from there.
+              Share your route or an attempt to get coaching. Keep coming back
+              to the same project as you work toward the send.
             </p>
-          </div>
-          <div className="upload-hero-action">
-            <span className="action-index">01 / START HERE</span>
-            <StartSessionButton />
-            <p>Open a focused coaching thread for your next session.</p>
           </div>
         </section>
 
         <section className="upload-grid" aria-label="Start coaching">
           <div className="upload-primary-panel">
             <div className="panel-heading">
-              <div>
-                <p className="eyebrow">OR START WITH AN ATTEMPT</p>
-                <h2>Send a video or wall photo.</h2>
-              </div>
-              <span className="panel-mark">02</span>
+              <h2>Share your route or attempt</h2>
             </div>
             <p className="panel-copy">
-              Upload the context your coach needs. Videos become attempts;
-              photos stay in the thread to help read the problem.
+              Choose a wall photo (1 credit) or an attempt video (2 credits).
             </p>
             <UploadForm />
           </div>
@@ -141,7 +143,7 @@ export default async function UploadPage({ searchParams }) {
               </div>
             ) : (
               <p className="empty-copy">
-                Your first session will establish a coaching focus here.
+                Your first analyzed attempt will establish a coaching focus here.
               </p>
             )}
           </aside>
@@ -151,49 +153,52 @@ export default async function UploadPage({ searchParams }) {
           <div className="section-heading">
             <div>
               <p className="eyebrow">YOUR COACHING LOG</p>
-              <h2 id="history-title">All problems</h2>
+              <h2 id="history-title">My projects</h2>
             </div>
             <span>
-              {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
+              {sessionCount} {sessionCount === 1 ? "project" : "projects"}
             </span>
           </div>
 
-          {recentSessions?.length ? (
+          <nav className="project-filters" aria-label="Filter projects">
+            {filters.map(([value, label]) => (
+              <Link key={value} href={historyHref(1, value)} aria-current={status === value ? "page" : undefined}>{label}</Link>
+            ))}
+          </nav>
+          {recentSessionsError ? <p role="alert">Could not load projects. Try refreshing.</p> : projectCards.length ? (
             <div className="history-grid">
-              {recentSessions.map((session) => {
-                const attemptCount = session.uploads?.length ?? 0;
+              {projectCards.map((session) => {
+                const attemptCount = (session.uploads ?? []).filter((upload) => upload.media_type === "video").length;
+                const coverUrl = signedUrls.get(session.cover?.media_path);
                 return (
-                  <Link
-                    className="history-card"
-                    href={`/session/${session.id}`}
-                    key={session.id}
-                  >
-                    <div className="history-card-top">
-                      <span>
-                        {new Date(session.started_at).toLocaleDateString()}
-                      </span>
-                      <span className="history-arrow" aria-hidden="true">
-                        ↗
-                      </span>
-                    </div>
-                    <h3>{session.session_summary || "Climbing session"}</h3>
-                    <p className="history-meta">
-                      {attemptCount}{" "}
-                      {attemptCount === 1 ? "attempt" : "attempts"}
-                    </p>
-                    {session.next_session_focus && (
-                      <p className="history-focus">
-                        <strong>Next focus</strong> {session.next_session_focus}
-                      </p>
-                    )}
-                  </Link>
+                  <article className="history-card project-card" key={session.id}>
+                    <Link href={`/session/${session.id}`} className="project-card-link">
+                      <div className="history-card-top">
+                        <span>Started {new Date(session.started_at).toLocaleDateString()}</span>
+                        <span>{projectStatusLabel(session)}</span>
+                      </div>
+                      <h3>{session.project_name || "Untitled project"}</h3>
+                      {session.gym_name ? <p className="history-meta">{session.gym_name}</p> : null}
+                      <p className="history-meta">{attemptCount} {attemptCount === 1 ? "attempt" : "attempts"}</p>
+                      {session.cover?.media_type === "image" && coverUrl ? (
+                        <img className="project-cover" src={coverUrl} alt="First wall photo" loading="lazy" />
+                      ) : null}
+                      {session.session_summary ? <p className="history-focus">{session.session_summary}</p> : null}
+                    </Link>
+                    {session.cover?.media_type === "video" && coverUrl ? (
+                      <details className="project-cover-video">
+                        <summary>Preview first video</summary>
+                        <video src={coverUrl} controls preload="none" playsInline />
+                      </details>
+                    ) : null}
+                  </article>
                 );
               })}
             </div>
           ) : (
             <div className="history-empty">
-              <p>No climbing history yet.</p>
-              <span>Your first session will appear here.</span>
+              <p>No projects here yet.</p>
+              <span>Start a project, or choose another filter.</span>
             </div>
           )}
 
@@ -203,7 +208,7 @@ export default async function UploadPage({ searchParams }) {
               aria-label="Session history pages"
             >
               {currentPage > 1 ? (
-                <Link href={`/upload?page=${currentPage - 1}`} scroll={false}>
+                <Link href={historyHref(currentPage - 1)} scroll={false}>
                   ← Previous
                 </Link>
               ) : (
@@ -215,7 +220,7 @@ export default async function UploadPage({ searchParams }) {
               </span>
 
               {currentPage < totalPages ? (
-                <Link href={`/upload?page=${currentPage + 1}`} scroll={false}>
+                <Link href={historyHref(currentPage + 1)} scroll={false}>
                   Next →
                 </Link>
               ) : (
