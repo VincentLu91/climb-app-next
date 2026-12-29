@@ -222,6 +222,26 @@ async function video(options={}) {
   for(const fragment of ["Wall photo observations","Video attempt 100 (marked unhelpful)","I hit my right knee","friend suggested jumping","worried about hitting my face","not access to the original footage","reassess the assumption","as independent evidence"]) assert.ok(system.includes(fragment),fragment);
   console.log("Chat: current question, climber's reports, distinct video and photo evidence, ratings and counts");
 
+  // Reproduce the live same-project challenge: a painful earlier cue and
+  // multiple confident coach restatements must not override the latest request.
+  const alternativeQuestion = "My friend suggested using upward momentum instead. Why don't we explore that approach rather than focusing on my hips?";
+  chat = await chatCase({question:alternativeQuestion,history:[
+    {sender:"User",message:alternativeQuestion},
+    {sender:"ChatGPT",message:"Keep turning the right hip inward; the left hip will not work."},
+    {sender:"User",message:"I tried turning my right hip inward and hit my right knee."},
+    {sender:"ChatGPT",message:"Right hip inward is the primary fix."},
+    {sender:"User",message:"My friend suggested jumping to the upper volume."},
+  ]});
+  assert.equal(chat.response.status,200);
+  messages=chat.calls[0].messages;
+  system=messages[0].content;
+  assert.equal(messages.at(-1).content,alternativeQuestion);
+  for(const fragment of ["set aside the earlier cue","do not require them to combine it","do not recommend repeating that cue","40–90 words","unless the climber explicitly requests","hit my right knee","friend suggested jumping","END REFERENCE DATA."]) assert.ok(system.includes(fragment),fragment);
+  assert.ok(system.endsWith("Aim for 40–90 words unless more detail is requested or necessary."));
+  assert.ok(JSON.stringify(messages).length<=shared.MAX_CHAT_MESSAGE_CHARS);
+  console.log("Chat: alternative beta and discomfort override earlier hypotheses; concise reply instructions preserved");
+
+
   for(const fill of ["Long earlier feedback. ".repeat(1000), '\"\\\t🧗'.repeat(2000), "漢字".repeat(5000)]) {
     chat=await chatCase({fill});
     assert.equal(chat.response.status,200);
